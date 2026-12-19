@@ -16,7 +16,7 @@ TEST_MODE = os.environ.get("TEST_MODE") == "1"
 
 # Публичная папка Яндекс Диска со сценариями вечеров
 DISK_PUBLIC_KEY = "https://disk.yandex.ru/d/dl-gL2IawWxLJQ"
-SCENARIO_PATH = "scenario.json"
+SCENARIO_PATH = "/scenario.json"
 
 RU_CA_PEM = """-----BEGIN CERTIFICATE-----
 MIIFwjCCA6qgAwIBAgICEAAwDQYJKoZIhvcNAQELBQAwcDELMAkGA1UEBhMCUlUx
@@ -119,25 +119,42 @@ _CACHE = Path(__file__).resolve().parent / "scenario.json"
 
 def fetch_scenario():
     """Скачивает scenario.json с Яндекс Диска; при сбое — использует локальную копию."""
-    url = "https://cloud-api.yandex.net/v1/disk/public/resources/download"
-    for attempt in range(3):
+    base = "https://cloud-api.yandex.net/v1/disk/public/resources"
+    wanted = SCENARIO_PATH.lstrip("/")
+    hrefs = []
+    for p in ("/scenario.json", "scenario.json"):
         try:
-            r = SESSION.get(url, params={"public_key": DISK_PUBLIC_KEY, "path": SCENARIO_PATH}, timeout=20)
-            href = r.json()["href"]
-            data = requests.get(href, timeout=60, verify=VERIFY).content
-            json.loads(data)  # проверка валидности
-            try:
-                _CACHE.write_bytes(data)
-            except Exception:
-                pass
-            return json.loads(data)
+            r = SESSION.get(base + "/download", params={"public_key": DISK_PUBLIC_KEY, "path": p}, timeout=20)
+            if r.status_code == 200 and r.json().get("href"):
+                hrefs.append(r.json()["href"])
         except Exception as e:
-            print(f"[scenario] попытка {attempt+1} не удалась: {e}")
-            time.sleep(2)
+            print(f"[scenario] path={p}: {e}")
+    try:
+        r = SESSION.get(base, params={"public_key": DISK_PUBLIC_KEY, "limit": 100}, timeout=20)
+        for it in (r.json().get("_embedded") or {}).get("items", []):
+            if it.get("name") == wanted and it.get("file"):
+                hrefs.append(it["file"])
+    except Exception as e:
+        print(f"[scenario] список папки: {e}")
+
+    last_err = "ссылки не получены"
+    for attempt in range(3):
+        for href in hrefs:
+            try:
+                data = requests.get(href, timeout=60, verify=VERIFY).content
+                parsed = json.loads(data)  # проверка валидности
+                try:
+                    _CACHE.write_bytes(data)
+                except Exception:
+                    pass
+                return parsed
+            except Exception as e:
+                last_err = e
+                time.sleep(2)
     if _CACHE.exists():
         print("[scenario] используем локальную копию")
         return json.loads(_CACHE.read_text(encoding="utf-8"))
-    raise RuntimeError("Сценарий недоступен: нет связи с Яндекс Диском и нет локальной копии")
+    raise RuntimeError(f"Сценарий недоступен: {last_err}")
 
 _scen = fetch_scenario()
 IMAGES = _scen["images"]
