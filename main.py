@@ -211,24 +211,52 @@ def current(user_id):
         return STATE[user_id]["pos"]
     return None
 
+def answer(callback_id, notification="…"):
+    """Отвечает серверу MAX на нажатие callback-кнопки (чтобы кнопка не «крутилась»)."""
+    if not callback_id:
+        return
+    if TEST_MODE:
+        print(f"[ANSWER] callback_id={callback_id} notification={notification!r}")
+        return
+    if not MAX_TOKEN:
+        return
+    try:
+        r = SESSION.post(f"{MAX_API}/answers", params={"callback_id": callback_id},
+                         json={"notification": notification}, timeout=15)
+        if r.status_code >= 400:
+            print("[MAX] answers error", r.status_code, r.text[:200])
+    except Exception as e:
+        print("[MAX] answers exception:", e)
+
 def extract_ids(data):
     uid = cid = text = payload = None
+    cb = data.get("callback") or {}
+    if isinstance(cb, dict):
+        payload = cb.get("payload")
+        msg = cb.get("message") or {}
+        if isinstance(msg, dict):
+            rec = msg.get("recipient") or {}
+            if isinstance(rec, dict):
+                cid = rec.get("chat_id")
+            sender = msg.get("sender") or {}
+            if isinstance(sender, dict):
+                uid = sender.get("user_id")
+        u = cb.get("user") or {}
+        if isinstance(u, dict) and uid is None:
+            uid = u.get("user_id")
     msg = data.get("message") or {}
     if isinstance(msg, dict):
         sender = msg.get("sender") or {}
-        if isinstance(sender, dict):
+        if isinstance(sender, dict) and uid is None:
             uid = sender.get("user_id")
         rec = msg.get("recipient") or {}
-        if isinstance(rec, dict):
+        if isinstance(rec, dict) and cid is None:
             cid = rec.get("chat_id")
         body = msg.get("body") or {}
         if isinstance(body, dict):
             text = (body.get("text") or "").strip()
     uid = uid if uid is not None else data.get("user_id")
     cid = cid if cid is not None else data.get("chat_id")
-    cb = data.get("callback") or {}
-    if isinstance(cb, dict):
-        payload = cb.get("payload")
     return uid, cid, text, payload
 
 def process_update(data):
@@ -248,6 +276,8 @@ def process_update(data):
         return
 
     if ut == "message_callback":
+        cbid = (data.get("callback") or {}).get("callback_id")
+        answer(cbid)
         if payload == "finish":
             STATE[uid] = {"pos": STEP_FINISH, "t": time.time()}
             send(user_id=uid, chat_id=cid, text=FINISH_TEXT)
@@ -290,6 +320,7 @@ def health():
 def webhook():
     data = request.get_json(force=True, silent=True) or {}
     try:
+        print("[UPDATE]", json.dumps(data, ensure_ascii=False)[:600])
         process_update(data)
     except Exception:
         traceback.print_exc()
